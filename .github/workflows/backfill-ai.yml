@@ -58,7 +58,9 @@ jobs:
           git fetch origin main --depth 1
           # Use FETCH_HEAD: the data-branch checkout is a single-branch clone,
           # so 'origin/main' is not a valid ref even after fetching.
-          git checkout FETCH_HEAD -- pyproject.toml uv.lock ai tools
+          # Include .python-version so uv selects Python 3.12 instead of the
+          # runner's default Python 3.14 (which lacks prebuilt lxml wheels).
+          git checkout FETCH_HEAD -- .python-version pyproject.toml uv.lock ai tools
           echo "已从 main 取回代码 / code overlaid from main"
           ls pyproject.toml uv.lock ai/enhance.py tools/backfill_arxiv.py
 
