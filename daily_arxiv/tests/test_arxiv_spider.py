@@ -198,5 +198,137 @@ class BatchedMetadataFetchTests(unittest.TestCase):
         self.assertEqual([], records)
 
 
+def rich_entry(
+    number: int,
+    arxiv_id: str,
+    primary_category: str,
+    *,
+    secondary_categories=(),
+    title: str = "A Sample Paper Title",
+    authors=("Alice Smith", "Bob Jones"),
+    comment_html=None,
+    summary_html: str = "A concise abstract.",
+) -> str:
+    secondary = "".join(
+        f"; Extra Area ({cat})" for cat in secondary_categories
+    )
+    authors_html = ", ".join(
+        f'<a href="/search?query={name}">{name}</a>' for name in authors
+    )
+    comment_block = (
+        f"<div class='list-comments mathjax'>"
+        f"<span class='descriptor'>Comments:</span> {comment_html}</div>"
+        if comment_html is not None
+        else ""
+    )
+    summary_block = (
+        f"<p class='mathjax'>{summary_html}</p>"
+        if summary_html is not None
+        else ""
+    )
+    return (
+        f"<dt><a name='item{number}'>[{number}]</a>"
+        f"<a href='/abs/{arxiv_id}' title='Abstract'>arXiv:{arxiv_id}</a></dt>"
+        f"<dd><div class='meta'>"
+        f"<div class='list-title mathjax'>"
+        f"<span class='descriptor'>Title:</span>\n  {title}\n</div>"
+        f"<div class='list-authors'>{authors_html}</div>"
+        f"{comment_block}"
+        f"<div class='list-subjects'><span class='descriptor'>Subjects:</span>"
+        f"<span class='primary-subject'>Primary ({primary_category})</span>"
+        f"{secondary}</div>"
+        f"{summary_block}"
+        f"</div></dd>"
+    )
+
+
+class InlineHtmlMetadataTests(unittest.TestCase):
+    def test_parse_extracts_full_metadata_without_calling_api(self):
+        spider = make_spider()
+        fake = FakeClient()
+        spider._client = fake
+        html = listing_html(
+            [("New submissions", 0), ("Replacements", 3)],
+            [
+                rich_entry(
+                    1,
+                    "2611.37998",
+                    "cs.CV",
+                    secondary_categories=("cs.LG", "eess.IV"),
+                    title="ODF-Net:\n  Orientation   Diffusion",
+                    authors=("Amit Kumar Patel", "Debesh Jha"),
+                    comment_html=(
+                        '13 pages. Code: '
+                        '<a href="https://github.com/amit502/odf-net" '
+                        'class="link-external link-https">this https URL</a>.'
+                    ),
+                    summary_html=(
+                        "We release code at "
+                        '<a href="https://github.com/amit502/odf-net">this https URL</a> '
+                        'and compare with <a href="/abs/2501.00001">arXiv:2501.00001</a>.'
+                    ),
+                ),
+                rich_entry(
+                    2,
+                    "2611.37999",
+                    "cs.CL",
+                    title="No Comment Paper",
+                    authors=("Jane Doe",),
+                    comment_html=None,
+                    summary_html="Abstract without comment.",
+                ),
+                rich_entry(3, "2611.00001", "cs.CV", title="Replacement skipped"),
+            ],
+        )
+
+        records = list(spider.parse(make_response(html)))
+
+        self.assertEqual([], fake.calls)
+        self.assertEqual(2, len(records))
+        self.assertEqual(
+            {
+                "id": "2611.37998",
+                "categories": ["cs.CV", "cs.LG", "eess.IV"],
+                "pdf": "https://arxiv.org/pdf/2611.37998",
+                "abs": "https://arxiv.org/abs/2611.37998",
+                "authors": ["Amit Kumar Patel", "Debesh Jha"],
+                "title": "ODF-Net: Orientation Diffusion",
+                "comment": "13 pages. Code: https://github.com/amit502/odf-net.",
+                "summary": (
+                    "We release code at https://github.com/amit502/odf-net "
+                    "and compare with arXiv:2501.00001."
+                ),
+            },
+            records[0],
+        )
+        self.assertIsNone(records[1]["comment"])
+        self.assertEqual(["cs.CL"], records[1]["categories"])
+
+    def test_parse_falls_back_to_api_only_for_incomplete_entries(self):
+        spider = make_spider()
+        fake = FakeClient()
+        spider._client = fake
+        html = listing_html(
+            [("New submissions", 0)],
+            [
+                rich_entry(1, "2611.00001", "cs.CV", title="Complete Inline"),
+                rich_entry(
+                    2,
+                    "2611.00002",
+                    "cs.CV",
+                    title="Missing Abstract",
+                    summary_html=None,
+                ),
+            ],
+        )
+
+        records = list(spider.parse(make_response(html)))
+
+        self.assertEqual([["2611.00002"]], fake.calls)
+        self.assertEqual(["2611.00001", "2611.00002"], [r["id"] for r in records])
+        self.assertEqual("Complete Inline", records[0]["title"])
+        self.assertEqual("summary 2611.00002", records[1]["summary"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,10 +9,16 @@ class ArxivSpider(scrapy.Spider):
     name = "arxiv"  # 爬虫名称
     allowed_domains = ["arxiv.org"]  # 允许爬取的域名
 
-    # One API request per this many papers: the arxiv client paginates id_list
-    # lookups by its page_size, so 1000 papers cost ~10 requests instead of
-    # ~1000 (each politely delayed by the client's built-in 3s spacing).
+    # One API request per this many papers: used only as a fallback when an
+    # entry on /list/<cat>/new omits inline metadata (title/abstract/subjects).
     METADATA_PAGE_SIZE = 100
+
+    # arXiv listing pages rewrite raw URLs in abstracts and comments into
+    # <a href="https://...">this https URL</a>; restore the href so downstream
+    # code-link extraction (ai/enhance.py) sees the real URL just like the API.
+    _EXTERNAL_URL_PLACEHOLDER_RE = re.compile(
+        r"^this\s+(?:https?|ftp)\s+url$", re.IGNORECASE
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -46,10 +52,90 @@ class ArxivSpider(scrapy.Spider):
                 cutoffs.append(int(href.split("item")[-1]))
         return min(cutoffs) if cutoffs else None
 
-    def _listing_ids(self, response) -> list:
-        """Extract qualifying arXiv ids from one listing page (no network)."""
+    @classmethod
+    def _render_node_text(cls, node, skip_descriptor: bool = False) -> str:
+        """Flatten an lxml node to whitespace-normalized plain text.
+
+        Restores arXiv's ``this https URL`` anchor placeholders back to their
+        ``href`` attribute, and optionally drops ``<span class="descriptor">``
+        prefixes such as ``Title:`` or ``Comments:``.
+        """
+        parts = []
+
+        def walk(el):
+            if (
+                skip_descriptor
+                and el.tag == "span"
+                and "descriptor" in (el.get("class") or "").split()
+            ):
+                return
+            if el.tag == "a":
+                href = (el.get("href") or "").strip()
+                link_text = "".join(el.itertext()).strip()
+                if href and cls._EXTERNAL_URL_PLACEHOLDER_RE.match(link_text):
+                    parts.append(href)
+                    return
+            if el.text:
+                parts.append(el.text)
+            for child in el:
+                walk(child)
+                if child.tail:
+                    parts.append(child.tail)
+
+        walk(node)
+        return re.sub(r"\s+", " ", "".join(parts)).strip()
+
+    @classmethod
+    def _parse_dd_metadata(cls, arxiv_id: str, paper_dd) -> "dict | None":
+        """Extract complete paper metadata from a listing ``<dd>`` element.
+
+        Returns ``None`` when required fields (title, summary, categories) are
+        missing so the caller can fall back to the arXiv Atom API.
+        """
+        title_sel = paper_dd.css(".list-title")
+        summary_sel = paper_dd.css("p.mathjax")
+        if not title_sel or not summary_sel:
+            return None
+
+        title = cls._render_node_text(title_sel[0].root, skip_descriptor=True)
+        summary = cls._render_node_text(summary_sel[0].root)
+
+        all_subjects_text = " ".join(paper_dd.css(".list-subjects ::text").getall())
+        categories = re.findall(r"\(([^)]+)\)", all_subjects_text)
+
+        if not title or not summary or not categories:
+            return None
+
+        authors = [
+            re.sub(r"\s+", " ", name).strip()
+            for name in paper_dd.css(".list-authors a::text").getall()
+            if name and name.strip()
+        ]
+
+        comment_sel = paper_dd.css(".list-comments")
+        comment = None
+        if comment_sel:
+            rendered = cls._render_node_text(
+                comment_sel[0].root, skip_descriptor=True
+            )
+            if rendered:
+                comment = rendered
+
+        return {
+            "id": arxiv_id,
+            "categories": categories,
+            "pdf": f"https://arxiv.org/pdf/{arxiv_id}",
+            "abs": f"https://arxiv.org/abs/{arxiv_id}",
+            "authors": authors,
+            "title": title,
+            "comment": comment,
+            "summary": summary,
+        }
+
+    def _listing_entries(self, response) -> list:
+        """Extract qualifying ``(arxiv_id, paper_dd)`` pairs from one listing page."""
         cutoff = self._replacement_cutoff(response)
-        ids = []
+        entries = []
         for paper in response.css("dl dt"):
             paper_anchor = paper.css("a[name^='item']::attr(name)").get()
             if not paper_anchor:
@@ -95,13 +181,31 @@ class ArxivSpider(scrapy.Spider):
                 self.logger.warning(f"Could not extract categories for paper {arxiv_id}, including anyway")
 
             self._seen_ids.add(arxiv_id)
-            ids.append(arxiv_id)
-        return ids
+            entries.append((arxiv_id, paper_dd))
+        return entries
+
+    def _listing_ids(self, response) -> list:
+        """Extract qualifying arXiv ids from one listing page (no network)."""
+        return [arxiv_id for arxiv_id, _ in self._listing_entries(response)]
 
     def parse(self, response):
-        ids = self._listing_ids(response)
-        self.logger.info(f"{response.url}: {len(ids)} new paper(s) to fetch")
-        yield from self._fetch_metadata(ids)
+        entries = self._listing_entries(response)
+        inline_records = []
+        fallback_ids = []
+        for arxiv_id, paper_dd in entries:
+            record = self._parse_dd_metadata(arxiv_id, paper_dd)
+            if record is not None:
+                inline_records.append(record)
+            else:
+                fallback_ids.append(arxiv_id)
+
+        self.logger.info(
+            f"{response.url}: {len(entries)} new paper(s) "
+            f"({len(inline_records)} parsed inline, {len(fallback_ids)} via API fallback)"
+        )
+        yield from inline_records
+        if fallback_ids:
+            yield from self._fetch_metadata(fallback_ids)
 
     def _fetch_metadata(self, ids):
         """Fetch full metadata in batches and yield one record per paper.
