@@ -15,7 +15,9 @@ Run with:
 """
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from scrapy.http import TextResponse
@@ -25,10 +27,13 @@ from daily_arxiv.spiders.arxiv import ArxivSpider
 URL = "https://arxiv.org/list/cs.CV/new"
 
 
-def make_spider() -> ArxivSpider:
+def make_spider(client=None, **kwargs) -> ArxivSpider:
     """A spider with the production-like category set (env is read in __init__)."""
     with mock.patch.dict(os.environ, {"CATEGORIES": "cs.CV, cs.CL, cs.AI"}):
-        return ArxivSpider()
+        if client is None:
+            return ArxivSpider(**kwargs)
+        with mock.patch("arxiv.Client", return_value=client):
+            return ArxivSpider(**kwargs)
 
 
 def make_response(html: str, url: str = URL) -> TextResponse:
@@ -58,6 +63,41 @@ def listing_html(sections, entries) -> str:
         f"<dl id='articles'>{''.join(entries)}</dl>"
         "</div></body></html>"
     )
+
+
+class ListingDateTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.report = Path(directory.name) / "listing-date"
+        self.spider = make_spider(listing_report=str(self.report))
+
+    def parse_listing(self, url, date="Tuesday, 29 December 2026"):
+        html = f"<div id='dlpage'><h3>Showing new listings for {date}</h3><h3>New submissions</h3></div>"
+        list(self.spider.parse(make_response(html, url)))
+
+    def test_matching_categories_report_actual_listing_date(self):
+        for url in self.spider.start_urls:
+            self.parse_listing(url)
+        self.spider.closed("finished")
+        self.assertEqual(self.report.read_text().strip(), "2026-12-29")
+
+    def test_missing_category_does_not_publish(self):
+        self.parse_listing(URL)
+        self.spider.closed("finished")
+        self.assertFalse(self.report.exists())
+
+    def test_mixed_dates_do_not_publish(self):
+        for url in self.spider.start_urls:
+            self.parse_listing(url, "Friday, 25 December 2026" if url == URL else "Tuesday, 29 December 2026")
+        self.spider.closed("finished")
+        self.assertFalse(self.report.exists())
+
+    def test_missing_date_is_rejected(self):
+        with self.assertRaises(ValueError):
+            list(self.spider.parse(make_response(listing_html([], []))))
+        self.spider.closed("finished")
+        self.assertFalse(self.report.exists())
 
 
 class ListingExtractionTests(unittest.TestCase):
@@ -153,9 +193,8 @@ class FakeClient:
 
 class BatchedMetadataFetchTests(unittest.TestCase):
     def test_fetches_in_batches(self):
-        spider = make_spider()
         fake = FakeClient()
-        spider._client = fake
+        spider = make_spider(fake)
         ids = [f"2601.{i:05d}" for i in range(250)]
 
         records = list(spider._fetch_metadata(ids))
@@ -166,16 +205,14 @@ class BatchedMetadataFetchTests(unittest.TestCase):
         self.assertEqual("summary 2601.00000", records[0]["summary"])
 
     def test_version_suffix_is_stripped_from_ids(self):
-        spider = make_spider()
-        spider._client = FakeClient()
+        spider = make_spider(FakeClient())
 
         records = list(spider._fetch_metadata(["2601.00001"]))
 
         self.assertEqual("2601.00001", records[0]["id"])
 
     def test_missing_ids_are_dropped_with_a_warning(self):
-        spider = make_spider()
-        spider._client = FakeClient(missing={"2601.00002"})
+        spider = make_spider(FakeClient(missing={"2601.00002"}))
 
         with self.assertLogs("arxiv", level="WARNING"):
             records = list(spider._fetch_metadata(["2601.00001", "2601.00002"]))
@@ -183,14 +220,11 @@ class BatchedMetadataFetchTests(unittest.TestCase):
         self.assertEqual(["2601.00001"], [r["id"] for r in records])
 
     def test_failed_chunk_is_logged_and_skipped(self):
-        spider = make_spider()
-        fake = FakeClient()
+        class FailingClient(FakeClient):
+            def results(self, search):
+                raise RuntimeError("api down")
 
-        def boom(_search):
-            raise RuntimeError("api down")
-
-        fake.results = boom
-        spider._client = fake
+        spider = make_spider(FailingClient())
 
         with self.assertLogs("arxiv", level="ERROR"):
             records = list(spider._fetch_metadata(["2601.00001"]))
@@ -207,7 +241,7 @@ def rich_entry(
     title: str = "A Sample Paper Title",
     authors=("Alice Smith", "Bob Jones"),
     comment_html=None,
-    summary_html: str = "A concise abstract.",
+    summary_html: str | None = "A concise abstract.",
 ) -> str:
     secondary = "".join(
         f"; Extra Area ({cat})" for cat in secondary_categories
@@ -244,9 +278,8 @@ def rich_entry(
 
 class InlineHtmlMetadataTests(unittest.TestCase):
     def test_parse_extracts_full_metadata_without_calling_api(self):
-        spider = make_spider()
         fake = FakeClient()
-        spider._client = fake
+        spider = make_spider(fake)
         html = listing_html(
             [("New submissions", 0), ("Replacements", 3)],
             [
@@ -305,9 +338,8 @@ class InlineHtmlMetadataTests(unittest.TestCase):
         self.assertEqual(["cs.CL"], records[1]["categories"])
 
     def test_parse_falls_back_to_api_only_for_incomplete_entries(self):
-        spider = make_spider()
         fake = FakeClient()
-        spider._client = fake
+        spider = make_spider(fake)
         html = listing_html(
             [("New submissions", 0)],
             [

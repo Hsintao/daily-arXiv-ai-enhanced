@@ -1,5 +1,7 @@
 import os
 import re
+from datetime import datetime
+from pathlib import Path
 
 import arxiv
 import scrapy
@@ -20,10 +22,11 @@ class ArxivSpider(scrapy.Spider):
         r"^this\s+(?:https?|ftp)\s+url$", re.IGNORECASE
     )
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, listing_report=None, **kwargs):
         super().__init__(*args, **kwargs)
-        categories = os.environ.get("CATEGORIES", "cs.CV")
-        categories = categories.split(",")
+        self.listing_report = listing_report
+        self.listing_dates: dict[str, str] = {}
+        categories = os.environ.get("CATEGORIES", "cs.CV").split(",")
         # 保存目标分类列表，用于后续验证
         self.target_categories = set(map(str.strip, categories))
         self.start_urls = [
@@ -188,7 +191,30 @@ class ArxivSpider(scrapy.Spider):
         """Extract qualifying arXiv ids from one listing page (no network)."""
         return [arxiv_id for arxiv_id, _ in self._listing_entries(response)]
 
+    def closed(self, reason):
+        if not self.listing_report:
+            return
+        # Scrapy may exit successfully even if one category failed to load.
+        # Only a complete, consistent batch gets a date for the workflow.
+        dates = set(self.listing_dates.values())
+        if (
+            reason != "finished"
+            or self.listing_dates.keys() != set(self.start_urls)
+            or len(dates) != 1
+        ):
+            self.logger.error("Incomplete or inconsistent arXiv listings: %s", self.listing_dates)
+            return
+        Path(self.listing_report).write_text(dates.pop() + "\n", encoding="utf-8")
+
     def parse(self, response):
+        listing_date = None
+        if self.listing_report:
+            heading = response.css("#dlpage h3").xpath("normalize-space(.)").get()
+            listing_date = datetime.strptime(
+                heading or "", "Showing new listings for %A, %d %B %Y"
+            ).date().isoformat()
+            self.logger.info("%s: listing date %s", response.url, listing_date)
+
         entries = self._listing_entries(response)
         inline_records = []
         fallback_ids = []
@@ -206,6 +232,8 @@ class ArxivSpider(scrapy.Spider):
         yield from inline_records
         if fallback_ids:
             yield from self._fetch_metadata(fallback_ids)
+        if listing_date is not None:
+            self.listing_dates[response.url] = listing_date
 
     def _fetch_metadata(self, ids):
         """Fetch full metadata in batches and yield one record per paper.

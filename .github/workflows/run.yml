@@ -5,7 +5,8 @@ name: arXiv-daily-ai-enhanced
 
 on:
   schedule:
-    - cron: "30 17 * * *"
+    # 03:30 UTC = 北京时间 11:30，避开 arXiv 换榜窗口。
+    - cron: "30 3 * * *"
   workflow_dispatch:
 
 # 同一时刻只允许一个实例运行：定时 run 最长可达 2-3 小时，与手动 dispatch
@@ -66,9 +67,21 @@ jobs:
         export CATEGORIES="${{ vars.CATEGORIES }}"
         export MODEL_NAME="${{ vars.MODEL_NAME }}"
         
-        # 使用Scrapy爬取
-        # Use Scrapy to crawl
-        scrapy crawl arxiv -o ../data/${today}.jsonl
+        report="$RUNNER_TEMP/arxiv-listing-date"
+        scrapy crawl arxiv -a listing_report="$report" -o "../data/${today}.jsonl"
+        if [ ! -s "$report" ]; then
+          echo "::error::arXiv 分类抓取不完整、榜单日期缺失或日期不一致，停止发布"
+          exit 1
+        fi
+        listing_date=$(cat "$report")
+        echo "listing_date=$listing_date" >> "$GITHUB_OUTPUT"
+        if [[ "$listing_date" > "$today" ]]; then
+          echo "::error::arXiv 榜单日期 $listing_date 晚于抓取日期 $today (UTC)"
+          exit 1
+        elif [[ "$listing_date" < "$today" ]]; then
+          echo "::warning::arXiv 仍为 $listing_date 的榜单，跳过 $today (UTC) 的更新"
+          exit 0
+        fi
         
         # 检查爬取是否成功 / Check if crawling was successful
         if [ ! -f "../data/${today}.jsonl" ]; then
@@ -88,6 +101,7 @@ jobs:
         echo "爬取完成 / Crawling completed"
 
     - name: Restore recent history for dedup
+      if: steps.crawl_step.outputs.crawl_date != ''
       run: |
         echo "恢复最近7天历史数据用于去重... / Restoring last 7 days of history for deduplication..."
 
@@ -120,6 +134,7 @@ jobs:
 
     - name: Check for duplicates
       id: dedup_check
+      if: steps.crawl_step.outputs.crawl_date != ''
       run: |
         source .venv/bin/activate
         echo "执行去重检查... / Performing intelligent deduplication check..."
@@ -273,7 +288,9 @@ jobs:
 
     - name: Summary
       run: |
-        if [ "${{ steps.dedup_check.outputs.has_new_content }}" = "true" ]; then
+        if [ -z "${{ steps.crawl_step.outputs.crawl_date }}" ]; then
+          echo "arXiv 最新榜单仍为 ${{ steps.crawl_step.outputs.listing_date }}，本次未发布新论文。" >> "$GITHUB_STEP_SUMMARY"
+        elif [ "${{ steps.dedup_check.outputs.has_new_content }}" = "true" ]; then
           echo "✅ 工作流完成：去重发现新内容并成功处理 / Workflow completed: Smart deduplication found new content and processed successfully"
         else
           case "${{ steps.dedup_check.outputs.skip_reason }}" in
