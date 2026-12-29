@@ -6,17 +6,13 @@ let isRangeMode = false;
 
 // flatpickr 的 CDN 默认包只带 en/default，没有中文；这里内联一份 zh 本地化，
 // 避免再引入一个额外的语言包请求。月份/星期/无障碍标签一并中文化。
+const MONTHS_ZH = Array.from({ length: 12 }, (_, i) => (i + 1) + '月');
 const FLATPICKR_ZH = {
   weekdays: {
     shorthand: ['日', '一', '二', '三', '四', '五', '六'],
     longhand: ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
   },
-  months: {
-    shorthand: ['1月', '2月', '3月', '4月', '5月', '6月',
-                '7月', '8月', '9月', '10月', '11月', '12月'],
-    longhand: ['一月', '二月', '三月', '四月', '五月', '六月',
-               '七月', '八月', '九月', '十月', '十一月', '十二月']
-  },
+  months: { shorthand: MONTHS_ZH, longhand: MONTHS_ZH },
   daysInMonth: [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
   firstDayOfWeek: 1, // 中文习惯以周一为一周开始
   ordinal: (nth) => `${nth}日`,
@@ -299,7 +295,7 @@ async function loadPapersByDateRange(startDate, endDate) {
     currentDate = startDate;
     document.getElementById('currentDate').textContent = formatDate(startDate);
   } else {
-    currentDate = `${startDate} - ${endDate}`;
+    currentDate = [startDate, endDate].join(FLATPICKR_ZH.rangeSeparator);
     document.getElementById('currentDate').textContent = `${formatDate(startDate)} - ${formatDate(endDate)}`;
   }
   

@@ -1522,7 +1522,7 @@ main {
   opacity: 0;
   visibility: hidden;
   transition: var(--transition);
-  backdrop-filter: blur(4px);
+  backdrop-filter: blur(7px);
   pointer-events: none;
 }
 
@@ -1534,303 +1534,213 @@ main {
 
 .date-picker-content {
   background-color: var(--card-bg-color);
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
-  width: 100%;
-  max-width: 348px;
-  padding: 20px;
+  width: min(332px, 95vw);
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 16px 18px;
   border: 1px solid var(--border-color);
 }
 
 .date-picker-title {
-  font-size: 15px;
-  font-weight: 700;
-  margin: 0 0 14px 0;
-  color: var(--text-color);
-  text-align: center;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .flatpickr-container {
-  margin-bottom: 14px;
-  width: 100%;
+  margin-bottom: 15px;
 }
 
-.flatpickr-container input {
+.flatpickr-container input.flatpickr-input {
   display: none;
 }
 
-.flatpickr-calendar {
+.date-picker-content .flatpickr-calendar {
   width: 100% !important;
-  max-width: 100% !important;
-  padding: 0 !important;
-  box-sizing: border-box !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  border: none !important;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
 
-.flatpickr-months {
-  width: 100% !important;
+.flatpickr-calendar .flatpickr-months {
+  position: relative;
+  margin-bottom: 12px;
+}
+
+.flatpickr-months .flatpickr-month {
+  height: 32px;
+  color: var(--text-color);
+}
+
+.flatpickr-month .flatpickr-current-month {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
   padding: 0;
-  margin-bottom: 10px;
-  background-color: transparent !important;
+  font-size: 16px;
+  font-weight: 600;
 }
 
-.flatpickr-month {
-  background-color: transparent !important;
-  color: var(--text-color) !important;
-}
-
-.flatpickr-current-month {
-  padding: 0 !important;
-  font-size: 18px !important;
-  font-weight: 600 !important;
-  /* Two evenly split halves: the year occupies the left half and the month
-     the right half, each centered within its own half. flatpickr emits
-     month-then-year in the DOM, so `order` swaps them visually without
-     touching JS. */
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  gap: 0 !important;
-  line-height: 27px !important;
-  /* Explicit 27px row: the text and the absolutely-positioned prev/next
-     arrows must center against the SAME box, otherwise the arrows land
-     1.5px low (measured: text CY 15.5 vs arrow CY 17). */
-  height: 27px !important;
-  color: var(--text-color) !important;
-}
-
-/* Month <select> and year <input> are native controls: they do NOT inherit the
-   page font stack, so match it explicitly to keep both labels identical. */
-.flatpickr-current-month .flatpickr-monthDropdown-months,
-.flatpickr-current-month .cur-year {
-  font-family: inherit !important;
-  font-size: inherit !important;
-  font-weight: inherit !important;
-  line-height: 27px !important;
-  color: var(--text-color) !important;
-  vertical-align: middle !important;
-  margin: 0 !important;
-}
-
-/* Left half: the year. A fixed 27px line box keeps the row height stable and
-   untouched by the CJK fallback font used on the right. */
+/* Keep the editable year before the month in the Chinese date format. */
 .flatpickr-current-month .numInputWrapper {
-  order: 1 !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  /* Equal halves give the two labels identical, evenly spaced centers.
-     Must stay auto-width: flatpickr defaults this to width:100%, which
-     would let the input swallow the whole row. */
-  flex: 1 1 50% !important;
-  width: auto !important;
-  /* Fixed height (not auto): the right-hand month falls back to a CJK font
-     whose taller line box would otherwise stretch the whole row. */
-  height: 27px !important;
+  order: -1;
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  gap: 1px;
 }
 
-/* Right half: the month. */
-.flatpickr-current-month .flatpickr-monthDropdown-months {
-  order: 2 !important;
-  flex: 1 1 50% !important;
-  padding: 0 !important;
-  background: transparent !important;
-  border: none !important;
-  /* Inter ships no CJK glyphs, so 「十月」 is drawn by a system fallback that
-     renders noticeably larger than Inter at the same nominal size (measured:
-     16.76px vs 13.45px of ink at 18px). Give an explicit CJK stack so the
-     fallback is predictable, and trim the size to match the Latin year.
-     (Not `inherit`: listing families after it would be invalid CSS.) */
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC",
-               "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
-               sans-serif !important;
-  font-size: 15.5px !important;
-  line-height: 27px !important;
-  /* Keep the native chevron: it is the affordance that marks this as a
-     dropdown, and hiding it makes the month look like static text.
-     Native selects always draw that chevron at the box's trailing edge, so
-     letting the box span the whole half strands the arrow far from the
-     label. Size the box to its content instead, then center the box. */
-  appearance: auto !important;
-  -webkit-appearance: menulist !important;
-  width: fit-content !important;
-  margin: 0 auto !important;
-  text-align: center !important;
+.flatpickr-current-month .numInputWrapper::after {
+  content: "年";
+  font-size: 14px;
+  font-weight: 500;
 }
 
-/* Flatpickr shows spinner arrows on hover that add asymmetric width and push
-   the year off its center line; the year is a 4-digit field, so drop it. */
-.flatpickr-current-month .numInputWrapper span.arrowUp,
-.flatpickr-current-month .numInputWrapper span.arrowDown {
-  display: none !important;
+.flatpickr-current-month .numInputWrapper span {
+  display: none;
 }
 
-.flatpickr-current-month .cur-year {
-  /* 4 digits at the inherited 18px size; without this the input inherits
-     width:100% from flatpickr and swallows the whole header row. */
-  width: 4.6ch !important;
-  min-width: 0 !important;
-  padding: 0 !important;
-  background: transparent !important;
-  border: none !important;
-  text-align: center !important;
+.flatpickr-current-month input.cur-year,
+.flatpickr-current-month select.flatpickr-monthDropdown-months {
+  margin: 0;
+  padding: 0;
+  height: 27px;
+  font: inherit;
+  color: inherit;
+  text-align: center;
 }
 
-.flatpickr-prev-month, .flatpickr-next-month {
-  /* Flatpickr absolutely-positions these against .flatpickr-month (which is
-     34px tall), so their `top: 0; height: 100%` box does not match the 27px
-     text row and the glyphs sit ~1.5px low. Pin them to the same 27px row
-     and center the icon inside it, so arrows share the text's center line.
-     Left/right come from flatpickr itself and are left untouched. */
-  top: 0 !important;
-  /* Square box (27x27) rather than the icon's natural 14x27: with
-     border-radius:50% a non-square box renders as a tall oval on hover.
-     The icon stays centered inside via flex. */
-  width: 27px !important;
-  height: 27px !important;
-  padding: 0 !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  fill: var(--primary-color) !important;
-  color: var(--primary-color) !important;
+.flatpickr-current-month input.cur-year {
+  width: 4.4ch;
 }
 
-/* The icon is the flex item now, so it no longer needs flatpickr's offsets. */
-.flatpickr-prev-month svg, .flatpickr-next-month svg {
-  position: static !important;
-  top: auto !important;
-  vertical-align: middle !important;
+.flatpickr-current-month select.flatpickr-monthDropdown-months {
+  appearance: none;
+  width: 50px;
+  padding-right: 12px;
+  font-size: 15px;
+  font-weight: 550;
 }
 
-.flatpickr-prev-month:hover, .flatpickr-next-month:hover {
-  background-color: var(--surface-subtle) !important;
-  /* The box is already 27x27 (see above), so this is a true circle and no
-     width override is needed on hover. */
-  border-radius: 50% !important;
+.flatpickr-current-month::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid var(--text-secondary);
+  border-bottom: 1.5px solid var(--text-secondary);
+  transform: rotate(45deg);
+  margin: -3px 0 0 -14px;
+  pointer-events: none;
 }
 
-.flatpickr-weekdays {
-  width: 100% !important;
-  background-color: transparent !important;
-  margin-bottom: 5px;
+.flatpickr-months :is(.flatpickr-prev-month, .flatpickr-next-month) {
+  top: 1px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  fill: var(--text-secondary);
 }
 
-.flatpickr-weekday {
-  height: 28px;
+.flatpickr-months :is(.flatpickr-prev-month, .flatpickr-next-month):hover {
+  background: var(--surface-subtle);
+}
+
+.flatpickr-months :is(.flatpickr-prev-month, .flatpickr-next-month) svg {
+  width: 13px;
+  height: 13px;
+}
+
+.flatpickr-months :is(.flatpickr-prev-month, .flatpickr-next-month):hover svg {
+  fill: var(--text-color);
+}
+
+.date-picker-content .flatpickr-rContainer,
+.date-picker-content .flatpickr-innerContainer,
+.date-picker-content .flatpickr-days,
+.date-picker-content .dayContainer {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+
+.date-picker-content .flatpickr-weekdays {
+  margin-bottom: 6px;
+}
+
+.flatpickr-weekdays .flatpickr-weekdaycontainer,
+.flatpickr-days .dayContainer {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  justify-items: center;
+  row-gap: 3px;
+}
+
+.flatpickr-weekdays span.flatpickr-weekday {
+  font-size: 12px;
+  font-weight: 500;
   line-height: 28px;
-  flex: 1;
-  background-color: transparent !important;
-  color: var(--text-secondary) !important;
-  font-weight: 500 !important;
-  font-size: 14px !important;
+  color: var(--text-tertiary);
 }
 
-.flatpickr-days {
-  width: 100% !important;
-  display: flex !important;
-  justify-content: center !important;
-  background-color: transparent !important;
+.flatpickr-days .flatpickr-day {
+  width: min(36px, 100%);
+  height: 34px;
+  line-height: 34px;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-color);
 }
 
-.dayContainer {
-  width: 100% !important;
-  min-width: 100% !important;
-  max-width: 100% !important;
-  display: flex !important;
-  flex-wrap: wrap !important;
-  /* justify-content: flex-start !important; */
-  padding: 0 !important;
+.flatpickr-days .flatpickr-day:is(:hover, :focus) {
+  background: var(--surface-subtle);
 }
 
-.flatpickr-day {
-  margin: 2px;
-  height: 36px !important;
-  line-height: 36px !important;
-  border-radius: 50% !important;
-  /* max-width: 36px !important; */
-  width: calc(100% / 7 ) !important;
-  flex: 0 0 calc(100% / 7 ) !important;
-  display: inline-flex !important;
-  justify-content: center !important;
-  align-items: center !important;
-  box-sizing: border-box !important;
-  font-weight: 400 !important;
-  color: var(--text-color) !important;
-  border: none !important;
+.flatpickr-days .flatpickr-day:is(.prevMonthDay, .nextMonthDay, .flatpickr-disabled, .notAllowed) {
+  color: var(--text-tertiary);
+  background: transparent;
+  opacity: 0.62;
 }
 
-.flatpickr-day.today {
-  border: none !important;
-  background-color: rgba(102, 126, 234, 0.1) !important;
-  color: var(--primary-color) !important;
-  font-weight: 600 !important;
+.flatpickr-days .flatpickr-day.inRange {
+  background: var(--surface-subtle);
+  width: 100%;
+  max-width: none;
+  border-radius: 0;
+  box-shadow: none;
 }
 
-.flatpickr-day.selected,
-.flatpickr-day.startRange,
-.flatpickr-day.endRange,
-.flatpickr-day.selected.inRange,
-.flatpickr-day.startRange.inRange,
-.flatpickr-day.endRange.inRange,
-.flatpickr-day.selected:focus,
-.flatpickr-day.startRange:focus,
-.flatpickr-day.endRange:focus,
-.flatpickr-day.selected:hover,
-.flatpickr-day.startRange:hover,
-.flatpickr-day.endRange:hover,
-.flatpickr-day.selected.prevMonthDay,
-.flatpickr-day.startRange.prevMonthDay,
-.flatpickr-day.endRange.prevMonthDay,
-.flatpickr-day.selected.nextMonthDay,
-.flatpickr-day.startRange.nextMonthDay,
-.flatpickr-day.endRange.nextMonthDay {
-  background: var(--gradient-primary) !important;
-  border-color: var(--primary-color) !important;
-  color: white !important;
-  font-weight: 600 !important;
-  box-shadow: var(--shadow-sm) !important;
+.flatpickr-days .flatpickr-day.today:not(.selected) {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
-.flatpickr-day.inRange,
-.flatpickr-day.prevMonthDay.inRange,
-.flatpickr-day.nextMonthDay.inRange,
-.flatpickr-day.today.inRange,
-.flatpickr-day.prevMonthDay.today.inRange,
-.flatpickr-day.nextMonthDay.today.inRange {
-  background: rgba(102, 126, 234, 0.15) !important;
-  border-color: transparent !important;
-  color: var(--text-color) !important;
+.date-picker-content .flatpickr-day:is(.selected, .startRange, .endRange) {
+  background: var(--primary-color) !important;
+  color: var(--on-primary) !important;
+  border-radius: var(--radius-sm) !important;
+  font-weight: 650;
   box-shadow: none !important;
-}
-
-.flatpickr-day:hover,
-.flatpickr-day.prevMonthDay:hover,
-.flatpickr-day.nextMonthDay:hover,
-.flatpickr-day:focus,
-.flatpickr-day.prevMonthDay:focus,
-.flatpickr-day.nextMonthDay:focus {
-  background: var(--surface-subtle) !important;
-  border-color: transparent !important;
-}
-
-.flatpickr-day.flatpickr-disabled,
-.flatpickr-day.flatpickr-disabled:hover,
-.flatpickr-day.prevMonthDay,
-.flatpickr-day.nextMonthDay,
-.flatpickr-day.notAllowed {
-  color: var(--text-tertiary) !important;
-  background: transparent !important;
-  cursor: not-allowed;
+  opacity: 1;
 }
 
 .date-range-selector {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 12px 0 0;
+  justify-content: space-between;
+  padding: 14px 4px 0;
   border-top: 1px solid var(--border-color);
 }
 
@@ -1839,7 +1749,6 @@ main {
   display: inline-block;
   width: 38px;
   height: 20px;
-  margin: 0 8px;
 }
 
 .toggle-switch input {
@@ -1864,9 +1773,14 @@ main {
   width: 14px;
   left: 3px;
   top: 3px;
-  background-color: var(--card-bg-color);
+  background-color: #fff;
   transition: 0.2s;
   border-radius: 50%;
+}
+
+input:focus-visible + .toggle-slider {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
 }
 
 input:checked + .toggle-slider {
@@ -1878,7 +1792,7 @@ input:checked + .toggle-slider:before {
 }
 
 .toggle-label {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-secondary);
 }
