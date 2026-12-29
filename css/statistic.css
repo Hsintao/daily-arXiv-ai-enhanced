@@ -758,11 +758,11 @@ input:checked + .toggle-slider:before {
     align-items: flex-start;
 }
 
-.header-content {
+.sidebar-header .header-content {
     flex: 1;
 }
 
-.header-content h3 {
+.sidebar-header .header-content h3 {
     margin: 0;
     color: var(--text-color);
     font-size: 18px;
@@ -833,7 +833,7 @@ input:checked + .toggle-slider:before {
     top: -10px;
     width: 25px;
     height: 25px;
-    background: #6c5ce7;
+    background: var(--primary-color);
     color: white;
     border-radius: 50%;
     display: flex;

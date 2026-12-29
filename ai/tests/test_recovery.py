@@ -37,6 +37,7 @@ DEFAULTS = {
     "method": "Method extraction failed",
     "result": "Result analysis unavailable",
     "conclusion": "Conclusion extraction failed",
+    "topics": [],
 }
 
 
@@ -96,7 +97,7 @@ class OkChain:
         return Structure(**self.fields)
 
 
-def recover(error: ValidationError) -> dict:
+def recover(error: ValidationError) -> tuple[dict, dict]:
     """Mirror of the ValidationError branch in enhance.process_single_item."""
     partial = {}
     for item in error.errors():
@@ -127,7 +128,7 @@ class TruncatedResponseRecoveryTests(unittest.TestCase):
         raised, and the run aborted with '1 paper(s) failed AI enhancement'.
         """
         with self.assertRaises(ValidationError) as ctx:
-            Structure(tldr="partial summary")
+            Structure.model_validate({"tldr": "partial summary"})
 
         merged, partial = recover(ctx.exception)
 
@@ -146,7 +147,7 @@ class TruncatedResponseRecoveryTests(unittest.TestCase):
         long_tldr = "知识图谱引导的多任务预训练方法" * 10
 
         with self.assertRaises(ValidationError) as ctx:
-            Structure(tldr=long_tldr)
+            Structure.model_validate({"tldr": long_tldr})
 
         merged, _ = recover(ctx.exception)
 
@@ -156,7 +157,7 @@ class TruncatedResponseRecoveryTests(unittest.TestCase):
     def test_multi_error_input_is_merged_not_overwritten(self):
         """Catches keeping only the first error's payload."""
         with self.assertRaises(ValidationError) as ctx:
-            Structure(tldr="a", method="b")
+            Structure.model_validate({"tldr": "a", "method": "b"})
 
         merged, partial = recover(ctx.exception)
 
@@ -166,7 +167,7 @@ class TruncatedResponseRecoveryTests(unittest.TestCase):
     def test_recovery_preserves_every_required_field(self):
         """Catches a schema change silently producing KeyErrors downstream."""
         with self.assertRaises(ValidationError) as ctx:
-            Structure(tldr="only tldr")
+            Structure.model_validate({"tldr": "only tldr"})
 
         merged, _ = recover(ctx.exception)
 
@@ -313,7 +314,7 @@ class UnrecoverableResponseFailsThePaperTests(HermeticTestCase):
     def test_validation_error_with_no_usable_input_fails_the_paper(self):
         """Catches a ValidationError whose inputs are all empty dicts passing."""
         with self.assertRaises(ValidationError) as vctx:
-            Structure()  # every error carries input={}
+            Structure.model_validate({})  # every error carries input={}
 
         chain = RaisingChain(vctx.exception)
 
@@ -325,15 +326,58 @@ class UnrecoverableResponseFailsThePaperTests(HermeticTestCase):
         self.assertIn("AI request failed for 1234.5678", message)
         self.assertIn("recovered no fields", message)
 
+    def test_empty_output_retries_once_then_fails(self):
+        chain = unittest.mock.Mock()
+        chain.invoke.return_value = None
+        item = {"id": "test", "summary": "abstract"}
+        with self.assertRaisesRegex(RuntimeError, "Empty structured response"):
+            enhance.process_single_item(chain, item, "Chinese")
+        self.assertEqual(2, chain.invoke.call_count)
+        self.assertNotIn("AI", item)
+
+    def test_incomplete_response_retried_with_title_and_topics(self):
+        with self.assertRaises(ValidationError) as ctx:
+            Structure.model_validate({"tldr": "partial"})
+        chain = unittest.mock.Mock()
+        chain.invoke.side_effect = [
+            ctx.exception,
+            Structure(tldr="summary", motivation="m", method="x", result="y",
+                      conclusion="z", topics=["vision_3d", "unknown"]),
+        ]
+        item = {"id": "test", "title": "Title", "summary": "abstract"}
+        out = enhance.process_single_item(chain, item, "Chinese")
+        self.assertEqual(2, chain.invoke.call_count)
+        self.assertEqual("Title: Title\n\nAbstract: abstract", chain.invoke.call_args.args[0]["content"])
+        assert out is not None
+        self.assertEqual(["vision_3d"], out["AI"]["topics"])
+        self.assertEqual("summary", out["AI"]["tldr"])
+
+    def test_partial_summary_keeps_only_catalog_topics(self):
+        with self.assertRaises(ValidationError) as ctx:
+            Structure.model_validate({"tldr": "partial", "topics": ["vision_3d", "other"]})
+        item = {"id": "test", "summary": "abstract"}
+        out = enhance.process_single_item(RaisingChain(ctx.exception), item, "Chinese")
+        assert out is not None
+        self.assertEqual("partial", out["AI"]["tldr"])
+        self.assertEqual(["vision_3d"], out["AI"]["topics"])
+
+    def test_topic_ids_alone_do_not_count_as_a_summary(self):
+        with self.assertRaises(ValidationError) as ctx:
+            Structure.model_validate({"topics": ["vision_3d"]})
+        item = {"id": "test", "summary": "abstract"}
+        with self.assertRaisesRegex(RuntimeError, "recovered no fields"):
+            enhance.process_single_item(RaisingChain(ctx.exception), item, "Chinese")
+        self.assertNotIn("AI", item)
+
     def test_recoverable_validation_error_still_succeeds(self):
         """Guards against over-correcting: partial output must still be kept."""
         with self.assertRaises(ValidationError) as vctx:
-            Structure(tldr="partial summary")
+            Structure.model_validate({"tldr": "partial summary"})
 
         item = {"id": "1234.5678", "summary": "a"}
         out = enhance.process_single_item(RaisingChain(vctx.exception), item, "Chinese")
 
-        self.assertIsNotNone(out)
+        assert out is not None
         self.assertEqual("partial summary", out["AI"]["tldr"])
         # Missing fields are still default-filled (existing behavior preserved).
         self.assertEqual(DEFAULTS["motivation"], out["AI"]["motivation"])
@@ -352,7 +396,7 @@ class UnrecoverableResponseFailsThePaperTests(HermeticTestCase):
         item = {"id": "2401.00001", "summary": "a"}
         out = enhance.process_single_item(chain, item, "Chinese")
 
-        self.assertIsNotNone(out)
+        assert out is not None
         self.assertEqual("We minimize \\mathcal{L}", out["AI"]["tldr"])
         self.assertNotIn("\\\\", out["AI"]["tldr"])
 
@@ -391,18 +435,20 @@ class UnrecoverableResponseFailsThePaperTests(HermeticTestCase):
             "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
             "MODEL_NAME": "deepseek-flash",
         }
-        try:
-            enhance.process_single_item = (
-                lambda chain, item, language: original(chains[item["id"]], item, language)
-            )
-            with unittest.mock.patch.dict("os.environ", env), \
-                    unittest.mock.patch.object(enhance, "ChatOpenAI"):
-                out = enhance.process_all_items(data, "deepseek-flash", "Chinese", 1)
-        finally:
-            enhance.process_single_item = original
+
+        def dispatch(chain, item: dict, language: str) -> dict | None:
+            return original(chains[item["id"]], item, language)
+
+        with (
+            unittest.mock.patch.object(enhance, "process_single_item", dispatch),
+            unittest.mock.patch.dict("os.environ", env),
+            unittest.mock.patch.object(enhance, "ChatOpenAI"),
+        ):
+            out = enhance.process_all_items(data, "deepseek-flash", "Chinese", 1)
 
         # The unrecoverable paper is skipped; both healthy papers survive.
         self.assertIsNone(out[1])
+        assert out[0] is not None and out[2] is not None
         self.assertEqual("t1", out[0]["AI"]["tldr"])
         self.assertEqual("salvaged", out[2]["AI"]["tldr"])
 
@@ -427,16 +473,17 @@ class UnrecoverableResponseFailsThePaperTests(HermeticTestCase):
             "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
             "MODEL_NAME": "deepseek-flash",
         }
-        try:
-            enhance.process_single_item = (
-                lambda chain, item, language: original(chains[item["id"]], item, language)
-            )
-            with unittest.mock.patch.dict("os.environ", env), \
-                    unittest.mock.patch.object(enhance, "ChatOpenAI"):
-                with self.assertRaises(RuntimeError) as ctx:
-                    enhance.process_all_items(data, "deepseek-flash", "Chinese", 1)
-        finally:
-            enhance.process_single_item = original
+
+        def dispatch(chain, item: dict, language: str) -> dict | None:
+            return original(chains[item["id"]], item, language)
+
+        with (
+            unittest.mock.patch.object(enhance, "process_single_item", dispatch),
+            unittest.mock.patch.dict("os.environ", env),
+            unittest.mock.patch.object(enhance, "ChatOpenAI"),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                enhance.process_all_items(data, "deepseek-flash", "Chinese", 1)
 
         self.assertIn("2 paper(s) failed", str(ctx.exception))
 

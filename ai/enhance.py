@@ -3,16 +3,13 @@ import json
 import sys
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List, Dict
-from queue import Queue
-from threading import Lock
+import requests
 import dotenv
 import argparse
-import requests
 from tqdm import tqdm
 
-from pydantic import ValidationError
 import langchain_core.exceptions
+from pydantic import ValidationError
 from langchain_openai import ChatOpenAI
 from langchain.prompts import (
     ChatPromptTemplate,
@@ -26,6 +23,8 @@ from runtime import (
     invoke_with_retry,
     describe_failure,
     retry_config,
+    extract_partial_ai_fields,
+    normalize_llm_topics,
     raise_if_processing_failed,
 )
 
@@ -177,8 +176,8 @@ def _unrecoverable_message(item_id: str, error: BaseException, source: str) -> s
     )
 
 
-def process_single_item(chain, item: Dict, language: str) -> Dict:
-    def check_github_code(content: str) -> Dict:
+def process_single_item(chain, item: dict, language: str) -> dict | None:
+    def check_github_code(content: str) -> dict:
         """提取并验证 GitHub 链接"""
         code_info = {}
 
@@ -234,7 +233,6 @@ def process_single_item(chain, item: Dict, language: str) -> Dict:
     if code_info:
         item.update(code_info)
 
-    """处理单个数据项"""
     # Default structure with meaningful fallback values
     default_ai_fields = {
         "tldr": "Summary generation failed",
@@ -244,96 +242,66 @@ def process_single_item(chain, item: Dict, language: str) -> Dict:
         "conclusion": "Conclusion extraction failed"
     }
     
-    try:
-        # Transient provider failures (HTTP 429, 5xx, timeouts, connection
-        # resets, "overloaded") are expected when 8 workers hit ~1000 papers.
-        # invoke_with_retry retries those with bounded exponential backoff +
-        # jitter and raises everything else (auth, quota, model-not-found,
-        # context-length) immediately. A retried-but-successful call returns a
-        # normal Structure, so no placeholder text is produced.
-        response: Structure = invoke_with_retry(
-            chain,
-            {
-                "language": language,
-                "content": item['summary']
-            },
-            on_retry=lambda attempt, delay, error: print(
-                f"Retry {attempt} for {item.get('id', 'unknown')} in {delay:.1f}s "
-                f"after {type(error).__name__}: {error}",
-                file=sys.stderr,
-            ),
-        )
-        item['AI'] = response.model_dump()
-    except langchain_core.exceptions.OutputParserException as e:
-        # The model emitted something that is not valid JSON -- typically an
-        # abstract containing LaTeX such as \mathcal, whose single backslash is
-        # an invalid JSON escape. Salvage whatever fields we can (see
-        # recover_partial_ai_fields).
-        partial_data = recover_partial_ai_fields(str(e))
-
-        if not partial_data:
-            # Nothing readable: every field would be a placeholder string, which
-            # to_md/convert.py renders as a real summary. Fail the paper instead.
-            message = _unrecoverable_message(
-                item.get('id', 'unknown'), e, "OutputParserException"
+    title = (item.get("title") or "").strip()
+    summary = (item.get("summary") or "").strip()
+    payload = {
+        "language": language,
+        "content": f"Title: {title}\n\nAbstract: {summary}" if title else summary,
+    }
+    paper_id = item.get("id", "unknown")
+    # Retry empty/incomplete structured output once, independently of transport errors.
+    ai_fields: dict = {}
+    for attempt in range(2):
+        try:
+            response = invoke_with_retry(
+                chain,
+                payload,
+                on_retry=lambda n, delay, error: print(
+                    f"Retry {n} for {paper_id} in {delay:.1f}s after {type(error).__name__}: {error}",
+                    file=sys.stderr,
+                ),
             )
-            print(f"Unrecoverable response: {message}", file=sys.stderr)
-            raise RuntimeError(message) from e
+        except ValidationError as error:
+            if attempt == 0:
+                continue
+            errors = error.errors()
+            fields = extract_partial_ai_fields(errors, tuple(default_ai_fields))
+            if not fields:
+                raise RuntimeError(_unrecoverable_message(paper_id, error, "ValidationError")) from error
+            ai_fields = dict(fields)
+            for entry in errors:
+                raw = entry.get("input")
+                if isinstance(raw, dict) and "topics" in raw:
+                    ai_fields["topics"] = raw["topics"]
+                    break
+            print(f"Recovered fields for {paper_id}: {list(fields)}", file=sys.stderr)
+        except langchain_core.exceptions.OutputParserException as error:
+            fields = recover_partial_ai_fields(str(error))
+            if not any(isinstance(fields.get(k), str) and fields[k].strip() for k in default_ai_fields):
+                raise RuntimeError(_unrecoverable_message(paper_id, error, "OutputParserException")) from error
+            ai_fields = fields
+            print(f"Using partial AI data for {paper_id}: {list(fields)}", file=sys.stderr)
+        except Exception as error:
+            raise RuntimeError(describe_failure(paper_id, error)) from error
+        else:
+            if response is None:
+                if attempt == 0:
+                    continue
+                raise RuntimeError(f"AI request failed for {paper_id}: Empty structured response")
+            ai_fields = response.model_dump()
+        break
 
-        # Merge partial data with defaults to ensure all fields exist
-        item['AI'] = {**default_ai_fields, **partial_data}
-        print(f"Using partial AI data for {item.get('id', 'unknown')}: {list(partial_data.keys())}", file=sys.stderr)
-    except ValidationError as e:
-        # The model returned valid JSON but omitted required fields -- typically
-        # because generation was truncated on a very long abstract. Recover the
-        # fields it did produce and fill the rest with defaults, rather than
-        # discarding the whole (expensive) batch over one bad response.
-        #
-        # Note: only str(e) truncates long values; e.errors()[i]["input"] holds
-        # the full untruncated dict, so read from there.
-        partial_data = {}
-        for error in e.errors():
-            value = error.get("input")
-            if isinstance(value, dict):
-                partial_data.update(value)
-
-        if not partial_data:
-            # No usable input on any error: the response carried nothing we can
-            # publish, so treat it as failed rather than emitting placeholders.
-            message = _unrecoverable_message(
-                item.get('id', 'unknown'), e, "ValidationError"
-            )
-            print(f"Unrecoverable response: {message}", file=sys.stderr)
-            raise RuntimeError(message) from e
-
-        item['AI'] = {**default_ai_fields, **partial_data}
-        missing = [f for f in default_ai_fields if f not in partial_data]
-        print(
-            f"Model omitted {missing} for {item.get('id', 'unknown')}; "
-            f"recovered {list(partial_data.keys())} (abstract may be too long)",
-            file=sys.stderr,
-        )
-    except Exception as e:
-        # Actionable message: paper id + exception type + short diagnosis
-        # (e.g. "rate limited after 4 retries" vs "auth failure"). The
-        # `N paper(s) failed` contract in raise_if_processing_failed is
-        # unchanged.
-        message = describe_failure(item.get('id', 'unknown'), e)
-        print(f"Unexpected error: {message}", file=sys.stderr)
-        raise RuntimeError(message) from e
-    
-    # Final validation to ensure all required fields exist
-    for field in default_ai_fields.keys():
-        if field not in item['AI']:
-            item['AI'][field] = default_ai_fields[field]
-
-    # 检查 AI 生成的所有字段
-    for v in item.get("AI", {}).values():
-        if is_sensitive(str(v)):
-            return None
+    # Only free-text fields go to the content filter. Topics are catalog IDs.
+    text_fields = {
+        key: ai_fields.get(key) or default
+        for key, default in default_ai_fields.items()
+    }
+    if any(is_sensitive(str(value)) for value in text_fields.values()):
+        return None
+    item["AI"] = {**text_fields, "topics": normalize_llm_topics(ai_fields.get("topics"))}
     return item
 
-def process_all_items(data: List[Dict], model_name: str, language: str, max_workers: int) -> List[Dict]:
+def process_all_items(data: list[dict], model_name: str, language: str, max_workers: int) -> list[dict | None]:
     """并行处理所有数据项"""
     # Cap output length so a long abstract cannot cause a truncated (and thus
     # schema-invalid) response. Overridable without a code change.
@@ -379,7 +347,7 @@ def process_all_items(data: List[Dict], model_name: str, language: str, max_work
     )
     
     # 使用线程池并行处理
-    processed_data = [None] * len(data)  # 预分配结果列表
+    processed_data: list[dict | None] = [None] * len(data)  # 预分配结果列表
     processing_errors = []
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         # 提交所有任务

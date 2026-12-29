@@ -60,7 +60,7 @@ jobs:
           # so 'origin/main' is not a valid ref even after fetching.
           # Include .python-version so uv selects Python 3.12 instead of the
           # runner's default Python 3.14 (which lacks prebuilt lxml wheels).
-          git checkout FETCH_HEAD -- .python-version pyproject.toml uv.lock ai tools
+          git checkout FETCH_HEAD -- .python-version pyproject.toml uv.lock ai tools heat_tracker/topics.json
           echo "已从 main 取回代码 / code overlaid from main"
           ls pyproject.toml uv.lock ai/enhance.py tools/backfill_arxiv.py
 

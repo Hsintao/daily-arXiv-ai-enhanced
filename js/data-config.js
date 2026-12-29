@@ -31,6 +31,18 @@ const DATA_CONFIG = {
     dataBranch: 'data',
 
     /**
+     * Check whether local preview data should be preferred
+     * @returns {boolean}
+     */
+    isLocalPreview: function() {
+        if (typeof window === 'undefined' || !window.location) return false;
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('source') === 'remote') return false;
+        const host = window.location.hostname;
+        return host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0';
+    },
+
+    /**
      * Get the base URL for raw GitHub content from data branch
      * @returns {string} Base URL for raw GitHub content
      */
@@ -45,5 +57,24 @@ const DATA_CONFIG = {
      */
     getDataUrl: function(filePath) {
         return `${this.getDataBaseUrl()}/${filePath}`;
+    },
+
+    /**
+     * Fetch a data file, checking `.local_preview/` first on localhost and falling back to remote.
+     * @param {string} filePath
+     * @returns {Promise<Response>}
+     */
+    fetchData: async function(filePath) {
+        if (this.isLocalPreview()) {
+            try {
+                const localResp = await fetch(`.local_preview/${filePath}`, { cache: 'no-cache' });
+                if (localResp.ok) {
+                    return localResp;
+                }
+            } catch (e) {
+                // Fall back to remote data branch
+            }
+        }
+        return fetch(this.getDataUrl(filePath));
     }
 };

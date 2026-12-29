@@ -22,3 +22,4 @@ package.json
 tools/qa/screenshots/
 tools/qa/*-report.json
 tools/qa/defect-baseline.json
+.local_preview/
